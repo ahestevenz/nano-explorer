@@ -7,9 +7,10 @@
 # Tracking::ParseIMUParamFile in the pyorbslam fork's ORB-SLAM3.
 #
 # Still to replace:
-#   - Tbc: from Kalibr (stage 2). The rotation below comes from seq01's data and
-#     the tip test (+Z forward); see the Tbc comment.
 #   - IMU noise: datasheet values (the Allan variance was skipped).
+#
+# Frame timestamps must be moved 18.4 ms earlier before a run (Kalibr: t_imu =
+# t_cam + shift, shift = -18.4 ms); ORB-SLAM3 doesn't estimate the offset.
 
 Vocabulary: "assets/models/ORBvoc.txt"
 
@@ -42,21 +43,23 @@ Camera.RGB: 0
 #   +X up (gravity 10.2 deg off it; turns rotate about it),
 #   +Z forward, +Y right (tip test, 2026-11-14: Z goes negative and gyro Y
 #   negative with the nose tipped down).
-# So camera x -> +Y, y -> -X, z -> +Z. If the IMU is ever remounted with +Z
-# pointing BACKWARD (Z reads positive with the nose tipped down), use instead:
-#   data: [ 0.0, -1.0,  0.0, 0.0,
-#          -1.0,  0.0,  0.0, 0.0,
-#           0.0,  0.0, -1.0, 0.0,
-#           0.0,  0.0,  0.0, 1.0 ]
-# Translation 0 and the 10 deg tilt ignored until Kalibr gives the real values.
+# So camera x -> +Y, y -> -X, z -> +Z, plus a ~7.5 deg pitch between the two.
+#
+# Rotation: Kalibr calib01 (T_ic, tagSize 33.33 mm measured, 2026-12-02);
+# agrees with the axes above. Time shift from the same run: -18.4 ms.
+# Translation (camera centre in the IMU frame) is NOT Kalibr's (+4.83, -0.58,
+# -0.78 cm): the hand-held run was too gentle to pin it down, and photos with a
+# tape measure (2026-12-02) put the lens 2.5-2.9 cm above the chip (not 4.8)
+# and ~1.5 cm in front of it (not behind). Used: X +2.7, Y -0.58 (Kalibr,
+# agrees with the photos), Z +1.5 cm, about +-5 mm each.
 Tbc: !!opencv-matrix
    rows: 4
    cols: 4
    dt: f
-   data: [ 0.0, -1.0, 0.0, 0.0,
-           1.0,  0.0, 0.0, 0.0,
-           0.0,  0.0, 1.0, 0.0,
-           0.0,  0.0, 0.0, 1.0 ]
+   data: [ 0.00541992, -0.99149879, -0.13000301,  0.027,
+           0.99998401,  0.00558402, -0.0008978,  -0.0058,
+           0.0016161,  -0.12999607,  0.99151319,  0.015,
+           0.0,         0.0,         0.0,         1.0 ]
 
 # Must be an integer (the fork rejects 200.0).
 IMU.Frequency: 200
