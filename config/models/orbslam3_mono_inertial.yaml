@@ -9,8 +9,10 @@
 # Still to replace:
 #   - IMU noise: datasheet values (the Allan variance was skipped).
 #
-# Frame timestamps must be moved 18.4 ms earlier before a run (Kalibr: t_imu =
-# t_cam + shift, shift = -18.4 ms); ORB-SLAM3 doesn't estimate the offset.
+# The camera-IMU time offset must be applied to the recordings before a run
+# (Kalibr: t_imu = t_cam + shift, shift = -18.4 ms); ORB-SLAM3 doesn't estimate
+# it. helpers/shift_imu_time.py moves the IMU stamps +18.4 ms (the frame stamps
+# are also the image filenames, so they stay).
 
 Vocabulary: "assets/models/ORBvoc.txt"
 
