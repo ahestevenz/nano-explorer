@@ -1,0 +1,49 @@
+#!/bin/bash
+# Run ORB-SLAM3 offline on recordings, monocular and monocular-inertial
+# (entry point of the orbslam3-offline image; see the Dockerfile).
+#
+#   run.sh [SEQ ...]      default: every seq* in /recordings
+#
+# Mounts: /recordings (datasets, IMU already time-shifted), /config
+# (config/models), /results (written: /results/<seq>/<mode>/).
+# Environment: MODES (default "mono mono_inertial"), STEP (every Nth frame,
+# default 1; 5 is about the robot's live rate), SPEED (1 real time, 0 as fast
+# as possible).
+set -euo pipefail
+
+VOCABULARY=/pyorbslam/src/ORB_SLAM3/Vocabulary/ORBvoc.txt
+RUNNER=/runner/build/orbslam3_offline
+MODES=${MODES:-"mono mono_inertial"}
+STEP=${STEP:-1}
+SPEED=${SPEED:-1}
+
+if [ $# -gt 0 ]; then
+    seqs=("$@")
+else
+    seqs=()
+    for d in /recordings/seq*/; do seqs+=("$(basename "$d")"); done
+fi
+
+suffix=""
+[ "$STEP" != "1" ] && suffix="_step$STEP"
+
+for seq in "${seqs[@]}"; do
+    for mode in $MODES; do
+        case $mode in
+            mono) settings=/config/orbslam3_mono.yaml ;;
+            mono_inertial) settings=/config/orbslam3_mono_inertial.yaml ;;
+            *) echo "unknown mode: $mode" >&2; exit 2 ;;
+        esac
+        out=/results/$seq/$mode$suffix
+        mkdir -p "$out"
+        echo "=== $seq $mode$suffix -> $out"
+        # Run inside $out so anything ORB-SLAM3 writes to the cwd lands there.
+        if (cd "$out" && "$RUNNER" "$mode" "$VOCABULARY" "$settings" "/recordings/$seq" "$out" \
+                --step "$STEP" --speed "$SPEED" > log.txt 2>&1); then
+            grep -E '^(pct_|maps_|imu_|first_ok)' "$out/summary.txt" | sed 's/^/    /'
+        else
+            echo "    FAILED (exit $?), see $out/log.txt"
+            tail -n 5 "$out/log.txt" | sed 's/^/    /'
+        fi
+    done
+done
