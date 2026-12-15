@@ -237,7 +237,10 @@ nano-explorer nav apriltag --no-stream
 
 #### Mapping
 
-> Requires ORB-SLAM2 Python bindings — see [doc/jetbot-setup.md](doc/jetbot-setup.md).
+> `map slam` needs the ORB-SLAM2 Python bindings or pyorbslam (ORB-SLAM3), whichever `backend:`
+> in `~/.nano-explorer/config/models/slam.yaml` selects (bundled default: `orbslam2`).
+> `map slam --gyro-aid`, `map imu-check` and `map record` need the BNO055 IMU on I2C bus 0.
+> See [doc/jetbot-setup.md](doc/jetbot-setup.md) (Steps 9a/9b and 12).
 
 ```bash
 # Monocular visual odometry (ORB / SIFT / AKAZE feature tracking)
@@ -259,7 +262,28 @@ nano-explorer map slam --no-stream
 nano-explorer map slam --visualize                     # debug view: keypoints + frame-to-frame matches
 nano-explorer map slam --no-auto-recover               # don't reverse your last moves when tracking is lost
 nano-explorer map slam --max-exposure-ms MS            # cap auto-exposure (e.g. 10) to reduce motion blur; needs good light
+nano-explorer map slam --gyro-aid                      # orbslam3 only: the BNO055 gyro predicts turns (see below)
+
+# IMU and camera checks
+nano-explorer map imu-check                            # BNO055 readings and sampling timing
+nano-explorer map imu-check -t 30 --load               # 30 s, other cores busy (as during SLAM)
+nano-explorer map imu-check --rate HZ --bus N          # defaults: 200 Hz, bus 0
+nano-explorer map camera-check                         # frame timing; picks the frame timestamp source
+nano-explorer map camera-check -t 20 --fps 30 --max-exposure-ms MS --load
+
+# Record camera + IMU as a EuRoC dataset while you drive (for offline SLAM / Kalibr)
+nano-explorer map record --out DIR                     # until q / Ctrl+C
+nano-explorer map record --out DIR -t 120              # stop after 120 s
+nano-explorer map record --out DIR --imu-only -t 10800 # IMU only, robot still (Allan variance)
+nano-explorer map record --out DIR --fps 30 --max-exposure-ms MS --png-compression 1
+nano-explorer map record --out DIR --queue-frames 600  # frames held in RAM while the SD card catches up
+nano-explorer map record --out DIR --rate HZ --bus N   # IMU rate / bus (defaults: 200 Hz, bus 0)
+nano-explorer map record --out DIR --stream            # MJPEG view while recording (costs CPU)
+nano-explorer map record --out DIR --speed SPEED --turn-gain GAIN
 ```
+
+Recordings are checked and post-processed on the laptop with the scripts in
+[`helpers/`](#laptop-helpers-helpers).
 
 ##### Reading the map view
 
@@ -275,8 +299,8 @@ and the log prints a warning each time. When the robot later sees a place from a
 ORB-SLAM3 merges the two, the log says so, and the merged path appears in the main view again.
 
 How long ORB-SLAM3 keeps trying to relocalize before giving up is set by
-`System.RecentlyLostSeconds` in `~/.nano-explorer/config/models/orbslam3_mono.yaml` (bundled
-default 8 s; upstream ORB-SLAM3 hard-codes 3 s). It needs pyorbslam built from the nano-explorer
+`System.RecentlyLostSeconds` in `~/.nano-explorer/config/models/orbslam3_mono.yaml`
+(`orbslam3_mono_gyro.yaml` with `--gyro-aid`; bundled default 8 s; upstream ORB-SLAM3 hard-codes 3 s). It needs pyorbslam built from the nano-explorer
 fork: an older build always uses 3 s, and nano-explorer logs a warning if the setting asks for
 something else. Auto-recovery replays up to that window minus 1 s (at most 8 s) of your moves.
 Merged paths in the main view also need the fork; older builds still show thumbnails.
@@ -299,14 +323,38 @@ the trajectory) and `t_view` (drawing and streaming the map), to show where fram
 - **When re-initializing, drive slowly** (`--speed 0.1`–`0.15`). Fast motion moves features
   further between frames than the initializer searches.
 
+##### Gyro-aided tracking (`--gyro-aid`, experimental)
+
+Monocular SLAM mostly loses tracking during turns: its constant-velocity guess of where the camera
+is now is wrong as soon as a turn starts or stops. With `--gyro-aid`, the BNO055's yaw rate (the
+rotation about the vertical) replaces the rotation of that guess, so tracking can follow the turn.
+ORB-SLAM3 stays monocular: no IMU initialization, and the scale still comes from the camera alone.
+
+- **Needs:** `backend: orbslam3` in `~/.nano-explorer/config/models/slam.yaml`; pyorbslam built
+  from the fork's `jetson-b01-maxwell` branch at `4dd9163` or later (the command refuses to start
+  if the build doesn't report the gyro aid on); the BNO055 on I2C bus 0.
+- **Settings:** `~/.nano-explorer/config/models/orbslam3_mono_gyro.yaml`. Same camera as
+  `orbslam3_mono.yaml` but 2000 features, plus `GyroAid.UpAxis` (the vertical in the IMU's
+  frame, measured at rest) and `GyroAid.TimeShiftMs` (Kalibr's camera-IMU time offset). Both
+  depend on how the IMU is mounted: re-measure them if you move it.
+- **What to expect** (offline, on recordings played back at ~6 fps; not yet measured on the
+  robot): tracked time up from 32 % to 41 % on average, losses down from 10 to 6 per run,
+  never clearly worse than without. Very fast turns (above ~90 °/s) still lose tracking. At ~3 fps
+  most of the gain is gone, so the tracking loop needs to run at 5–6 fps or more.
+- If the IMU stops answering mid-run, the log says so and SLAM carries on without the gyro.
+  At the end of a run, the log reports the IMU samples sent and how many frames the gyro
+  predicted.
+
 ##### Camera calibration
 
-`~/.nano-explorer/config/models/orbslam2_mono.yaml` (seeded on first use from the package's
-bundled default) ships with placeholder intrinsics (`fx=fy=700, cx=320, cy=240`, zero
-distortion). Monocular ORB-SLAM2's initialization is sensitive to these being close to
-correct — wrong values are a common reason it keeps rejecting its own initial map
-(`Wrong initialization, reseting...`). Calibrate against a printed checkerboard before your first
-`map slam` run:
+The bundled SLAM settings (`orbslam2_mono.yaml`, `orbslam3_mono.yaml`,
+`orbslam3_mono_gyro.yaml`, seeded on first use into
+`~/.nano-explorer/config/models/`) ship with intrinsics calibrated for this robot's IMX219 CSI
+camera at 640x480. Monocular initialization is sensitive to these being close to correct — wrong
+values are a common reason it keeps rejecting its own initial map (`Wrong initialization,
+reseting...`). With a different camera or lens, calibrate against a printed checkerboard before
+your first `map slam` run. The tool patches `orbslam2_mono.yaml` only: copy the `Camera.*`
+values into the ORB-SLAM3 files yourself.
 
 ```bash
 # Runs on the Nano — needs the camera. Streams live corner detection over MJPEG so you
@@ -322,6 +370,29 @@ python tools/calibrate_camera.py --apply-from ~/.nano-explorer/config/models/orb
 Open the printed stream URL, hold the checkerboard in view, press `c` to capture each sample
 (needs a detected board), and `q` when done to run the fit. See the script's docstring for the
 full step-by-step procedure and guidance on how many captures to take.
+
+---
+
+## Laptop helpers (`helpers/`)
+
+Scripts that run on a laptop, not the robot, mostly on `map record` datasets. Each script's
+docstring has the full usage.
+
+| Script | What it does |
+|---|---|
+| `helpers/check_recording.py` | Checks recordings (layout, lost or late frames, IMU rate and gaps); `--write-times` writes a trimmed frame list |
+| `helpers/fix_gyro_scale.py` | Rescales the gyro in recordings made before `lib/imu.py` applied its scale correction |
+| `helpers/shift_imu_time.py` | Applies Kalibr's camera-IMU time offset to recordings (moves the IMU stamps) |
+| `helpers/orbslam3_offline/` | Docker image that runs ORB-SLAM3 on recordings: modes `mono`, `mono_gyro` (and `mono_inertial`, given a settings file); `STEP=5` plays them back at about the robot's live rate |
+
+```bash
+python3 helpers/check_recording.py ~/recordings/seq*
+python3 helpers/shift_imu_time.py ~/recordings/seq*
+docker build -t orbslam3-offline helpers/orbslam3_offline
+docker run --rm -e MODES="mono mono_gyro" -e STEP=5 \
+  -v ~/recordings:/recordings:ro -v "$PWD/config/models":/config:ro \
+  -v ~/orbslam3_results:/results orbslam3-offline seq01
+```
 
 ---
 
@@ -374,7 +445,7 @@ The development and production environments are intentionally different due to t
 | CUDA / TensorRT | Not available | CUDA 10.2, TensorRT 8.2 |
 | Hardware libs | Mocked / absent | `Jetson.GPIO`, `adafruit-*`, etc. |
 
-Hardware-specific packages (`orbslam2`, `pycuda`, `pupil-apriltags`, `trt_pose`, `torch2trt`, `Adafruit-PCA9685`, `Jetson.GPIO`) cannot be installed on a standard x86 machine and are **not** listed as pip dependencies. See [`doc/jetbot-setup.md`](doc/jetbot-setup.md) for Nano-side installation instructions.
+Hardware-specific packages (`orbslam2`, `pyorbslam`, `pycuda`, `pupil-apriltags`, `trt_pose`, `torch2trt`, `Adafruit-PCA9685`, `Jetson.GPIO`) cannot be installed on a standard x86 machine and are **not** listed as pip dependencies. See [`doc/jetbot-setup.md`](doc/jetbot-setup.md) for Nano-side installation instructions.
 
 #### Test suite scope
 

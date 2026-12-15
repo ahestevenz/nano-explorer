@@ -114,6 +114,11 @@ class SlamConfig(BaseModel):
                        view before the backend gives up on the map.
         max_exposure_ms: Cap the CSI camera's auto-exposure time (ms) to reduce
                        motion blur; None keeps the camera's default range.
+        gyro_aid:     Feed the BNO055's gyro to ORB-SLAM3 with every frame, so its
+                       motion model takes the rotation between frames from the gyro
+                       and tracking survives turns better (ADDING_IMU.md, option C).
+                       orbslam3 backend only; uses orbslam3_mono_gyro.yaml instead of
+                       orbslam3_mono.yaml and needs the pyorbslam fork's gyro aid.
     """
 
     config_path: Path = user_config_path("models/slam.yaml")
@@ -126,6 +131,7 @@ class SlamConfig(BaseModel):
     visualize: bool = False
     auto_recover: bool = True
     max_exposure_ms: Optional[float] = Field(None, gt=0)
+    gyro_aid: bool = False
 
     @validator("config_path", always=True)
     def config_must_exist(cls, v: Path) -> Path:  # pylint: disable=no-self-argument
@@ -149,7 +155,7 @@ class _TrajectoryCache:  # pylint: disable=too-few-public-methods
         self.live: list = []
 
 
-class SlamMapper(CameraMotionMixIn):
+class SlamMapper(CameraMotionMixIn):  # pylint: disable=too-many-instance-attributes
     """
     Run monocular SLAM using ORB-SLAM2 or ORB-SLAM3.
 
@@ -176,6 +182,9 @@ class SlamMapper(CameraMotionMixIn):
         self._recently_lost_s = _DEFAULT_RECENTLY_LOST_S
         self._traj_cache = _TrajectoryCache()
         self._live_pose: Optional[np.ndarray] = None
+        # --gyro-aid: lib.map.gyro_feed.GyroFeed (owns the IMU reader), set by
+        # _load_orbslam3(); None without --gyro-aid.
+        self._gyro_feed: Any = None
 
     def _load(self) -> None:
         import yaml
@@ -186,6 +195,11 @@ class SlamMapper(CameraMotionMixIn):
         self._backend = cfg.get("backend", "orbslam2")
         if self._backend not in _VALID_BACKENDS:
             raise ValueError(f"backend must be one of {_VALID_BACKENDS}")
+        if self._config.gyro_aid and self._backend != "orbslam3":
+            raise ValueError(
+                f"--gyro-aid needs backend: orbslam3 in {self._config.config_path} "
+                f"(it is {self._backend})"
+            )
 
         if self._backend == "orbslam3":
             self._load_orbslam3()
@@ -259,18 +273,62 @@ class SlamMapper(CameraMotionMixIn):
                 "Build from: https://github.com/ahestevenz/pyorbslam"
             ) from e
 
-        settings = self._resolve_settings("config/models/orbslam3_mono.yaml")
+        settings_rel = (
+            "config/models/orbslam3_mono_gyro.yaml"
+            if self._config.gyro_aid
+            else "config/models/orbslam3_mono.yaml"
+        )
+        settings = self._resolve_settings(settings_rel)
         if not settings.exists():
             raise FileNotFoundError(
                 f"ORB-SLAM3 settings not found: {settings}\n"
-                "Create camera calibration YAML at config/models/orbslam3_mono.yaml"
+                f"Create camera calibration YAML at {settings_rel}"
             )
+        if self._config.gyro_aid:
+            from lib.imu import ImuReader
+            from lib.map.gyro_feed import GyroFeed, read_time_shift_ms
+
+            # Before starting ORB-SLAM3: a settings file without the shift fails
+            # fast, and the reader's process is forked while this process has no
+            # other threads yet (ORB-SLAM3, GStreamer and teleop start theirs
+            # later), so the child can't inherit a lock some thread was holding.
+            # Samples read meanwhile wait in its queue until the first frame.
+            self._gyro_feed = GyroFeed(
+                ImuReader(bus=0, rate_hz=200.0), read_time_shift_ms(settings)
+            )
+            self._gyro_feed.start()
         vocab = self._resolve_vocab(settings)
+        # The sensor stays MONOCULAR with --gyro-aid: the fork's gyro aid works
+        # inside monocular tracking (no IMU initialization, no scale from the IMU).
         self._slam = orbslam3.System(str(vocab), str(settings), orbslam3.Sensor.MONOCULAR)
         self._slam.set_use_viewer(False)
         self._slam.initialize()
         logger.success(f"ORB-SLAM3 initialised — vocab={vocab}  settings={settings}")
         self._recently_lost_s = self._resolve_recently_lost(settings)
+        if self._config.gyro_aid:
+            self._check_gyro_aid(settings)
+
+    def _check_gyro_aid(self, settings: Path) -> None:
+        """
+        Fail unless ORB-SLAM3 switched the gyro aid on: an older pyorbslam build
+        ignores the GyroAid keys and would silently run plain monocular.
+        """
+        enabled = False
+        if hasattr(self._slam, "get_gyro_aid_enabled"):
+            try:
+                enabled = bool(self._slam.get_gyro_aid_enabled())
+            except Exception:  # pylint: disable=broad-except
+                enabled = False
+        if not enabled:
+            raise RuntimeError(
+                f"--gyro-aid: ORB-SLAM3 didn't turn the gyro aid on. Check GyroAid.Enabled, "
+                f"GyroAid.UpAxis and Tbc in {settings}, and that pyorbslam was built from the "
+                "nano-explorer fork with the gyro aid (branch gyro-aided-mono or later)."
+            )
+        logger.info(
+            f"Gyro aid on: camera-IMU time shift {self._gyro_feed.time_shift_ms:+.1f} ms "
+            "(t_imu = t_cam + shift)"
+        )
 
     def _resolve_recently_lost(self, settings: Path) -> float:
         """
@@ -314,15 +372,67 @@ class SlamMapper(CameraMotionMixIn):
         self._slam.process_image_mono(gray, timestamp)
         return int(self._slam.get_tracking_state())
 
-    def _process_frame_orbslam3(self, gray: np.ndarray, timestamp: float) -> int:
+    def _process_frame_orbslam3(
+        self, gray: np.ndarray, timestamp: float, t_frame_ns: Optional[int] = None
+    ) -> int:
         # process_image_mono() returns the estimated pose as an ndarray (all
         # zeros on failure) — not the tracking-state enum, same caveat as
         # orbslam2's binding above. get_tracking_state() is the real accessor.
         # GrabImageMonocular handles single-channel input directly (no internal
         # cvtColor when the image is already gray), so passing gray here — same
         # as the orbslam2 path — avoids a redundant color conversion.
-        self._live_pose = self._pose_from_tcw(self._slam.process_image_mono(gray, timestamp, ""))
+        if self._gyro_feed is None or t_frame_ns is None:
+            tcw = self._slam.process_image_mono(gray, timestamp, "")
+        else:
+            # --gyro-aid: the frame goes in with its CLOCK_MONOTONIC capture time
+            # (the IMU's clock) instead of `timestamp`, plus the IMU samples up to
+            # it. ORB-SLAM3's trajectory timestamps are then on that clock too.
+            imu = self._gyro_feed.samples_until(t_frame_ns)
+            tcw = self._slam.process_image_imu_mono(gray, t_frame_ns * 1e-9, "", imu)
+        self._live_pose = self._pose_from_tcw(tcw)
         return int(self._slam.get_tracking_state())
+
+    def _stop_gyro_feed(self) -> None:
+        """--gyro-aid: stop the IMU reader and log how much the gyro aid was used."""
+        if self._gyro_feed is None:
+            return
+        try:
+            stats = self._gyro_feed.stop()
+        except Exception as e:  # pylint: disable=broad-except
+            logger.warning(f"Stopping the IMU reader failed: {e}")
+            return
+        aided = None
+        if self._slam is not None and hasattr(self._slam, "get_gyro_aided_frames"):
+            with contextlib.suppress(Exception):
+                aided = int(self._slam.get_gyro_aided_frames())
+        logger.info(
+            f"Gyro aid: {stats.samples} IMU samples at {stats.rate_hz:.0f} Hz "
+            f"({stats.late} late, {stats.errors} I2C errors), "
+            f"{self._gyro_feed.samples_sent} sent to ORB-SLAM3"
+            + ("" if aided is None else f"; {aided} of {self._frame_idx} frames gyro-predicted")
+        )
+
+    def _camera_kwargs(self) -> Dict[str, Any]:
+        """CameraConfig overrides for this run (exposure cap, --gyro-aid timestamps)."""
+        camera_kwargs: Dict[str, Any] = {}
+        if self._config.max_exposure_ms is not None:
+            camera_kwargs["exposure_max_ms"] = self._config.max_exposure_ms
+            logger.info(f"Camera auto-exposure capped at {self._config.max_exposure_ms:g} ms")
+        if self._gyro_feed is not None:
+            # Stamp frames with their buffer time, not the read time: this loop
+            # reads at ~6 fps, so the newest frame can wait up to a frame period
+            # (33 ms) in the appsink before read() returns it, and at 90 deg/s that
+            # is ~3 deg of gyro rotation on the wrong side of the frame. The
+            # buffer time, aligned on its smallest lag, matches the recorder's
+            # read time at 30 fps, which the Kalibr time shift was measured on.
+            camera_kwargs["timestamps"] = "pts"
+        return camera_kwargs
+
+    def _read_frame(self, cam: Any) -> Tuple[np.ndarray, Optional[int]]:
+        """(BGR frame, CLOCK_MONOTONIC stamp in ns with --gyro-aid, else None)."""
+        if self._gyro_feed is not None:
+            return cam.read_stamped()
+        return cam.read(), None
 
     @staticmethod
     def _pose_from_tcw(tcw: Any) -> Optional[np.ndarray]:
@@ -463,6 +573,9 @@ class SlamMapper(CameraMotionMixIn):
                 ]
             except Exception:  # pylint: disable=broad-except
                 return []
+        # (Timestamps here are the ones passed to the backend: wall time, like
+        # _map_starts. --gyro-aid passes CLOCK_MONOTONIC instead, but needs a fork
+        # build, which reports map ids and never gets here.)
         return [
             (t, pose, bisect.bisect_right(self._map_starts, t))
             for t, pose in self._get_stamped_trajectory()
@@ -613,11 +726,7 @@ class SlamMapper(CameraMotionMixIn):
         self._load()
 
         _stop = threading.Event()
-        camera_kwargs = {}
-        if self._config.max_exposure_ms is not None:
-            camera_kwargs["exposure_max_ms"] = self._config.max_exposure_ms
-            logger.info(f"Camera auto-exposure capped at {self._config.max_exposure_ms:g} ms")
-        cam = self._open_camera(**camera_kwargs)
+        cam = self._open_camera(**self._camera_kwargs())
 
         if self._config.stream:
             self._start_server_stream(stream_port=self._config.stream_port)
@@ -635,7 +744,7 @@ class SlamMapper(CameraMotionMixIn):
 
         try:
             while not _stop.is_set():
-                frame = cam.read()
+                frame, t_frame_ns = self._read_frame(cam)
                 ts = time.time()
                 dt = ts - self._last_frame_ts if self._last_frame_ts is not None else 0.0
                 self._last_frame_ts = ts
@@ -644,7 +753,7 @@ class SlamMapper(CameraMotionMixIn):
                 gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
                 t0 = time.perf_counter()
                 if self._backend == "orbslam3":
-                    state = self._process_frame_orbslam3(gray, ts)
+                    state = self._process_frame_orbslam3(gray, ts, t_frame_ns)
                     label = _ORBSLAM3_STATES.get(state, "UNKNOWN")
                 else:
                     state = self._process_frame_orbslam2(gray, ts)
@@ -691,6 +800,7 @@ class SlamMapper(CameraMotionMixIn):
             _stop.set()
             if getattr(self, "_teleop", None) is not None:
                 self._teleop.cancel_recovery()
+            self._stop_gyro_feed()
             if self._slam is not None:
                 with contextlib.suppress(Exception):
                     self._slam.shutdown()
