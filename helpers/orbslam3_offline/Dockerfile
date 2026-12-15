@@ -1,5 +1,6 @@
 # Offline ORB-SLAM3 runs on `nano-explorer map record` datasets, on a laptop
-# (ADDING_IMU.md, stage 2: monocular vs monocular-inertial).
+# (ADDING_IMU.md, stage 2: monocular vs monocular-inertial vs gyro-aided
+# monocular).
 #
 # Builds the ORB-SLAM3 copy inside the pyorbslam fork (the one the robot runs:
 # same settings parser, System.RecentlyLostSeconds, no Pangolin viewer), without
@@ -14,7 +15,7 @@
 #     -v "$PWD/config/models":/config:ro \
 #     -v ~/orbslam3_results:/results \
 #     orbslam3-offline [SEQ ...]
-# Options (docker run -e): MODES="mono mono_inertial", STEP=1, SPEED=1.
+# Options (docker run -e): MODES="mono mono_inertial" (also mono_gyro), STEP=1, SPEED=1.
 # See run.sh.
 FROM ubuntu:20.04
 
@@ -24,10 +25,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libopencv-dev libeigen3-dev libboost-serialization-dev libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# The robot's pyorbslam build (branch jetson-b01-maxwell). Pinned so results
-# stay comparable; bump together with the Nano.
+# The robot's pyorbslam build (branch jetson-b01-maxwell), with the opt-in
+# gyro-aided motion model the runner's mono_gyro mode needs (with GyroAid off,
+# mono runs as before). 724fa66: the robot is at 4dd9163, which only changes
+# the Python binding, not built here. Pinned so results stay comparable; bump
+# together with the Nano.
 ARG PYORBSLAM_REPO=https://github.com/ahestevenz/pyorbslam.git
-ARG PYORBSLAM_REF=3feca656c9c108cd85f2c6f5ea3c0ed575c05dc0
+ARG PYORBSLAM_REF=724fa662fef3e3cf3340a4ef2b24b64e9722d3d3
 RUN git clone "$PYORBSLAM_REPO" /pyorbslam \
     && git -C /pyorbslam checkout "$PYORBSLAM_REF"
 

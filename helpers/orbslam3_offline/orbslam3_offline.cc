@@ -1,10 +1,13 @@
 // Run the robot's ORB-SLAM3 (the copy inside the pyorbslam fork) offline on one
-// `nano-explorer map record` dataset, monocular or monocular-inertial, and log
-// what the decision gate in ADDING_IMU.md needs: tracking state, map changes and
-// IMU initialization per frame.
+// `nano-explorer map record` dataset, monocular, monocular-inertial or
+// gyro-aided monocular, and log what the decision gates in ADDING_IMU.md need:
+// tracking state, map changes and IMU initialization per frame.
 //
-//   orbslam3_offline <mono|mono_inertial> VOCABULARY SETTINGS RECORDING OUT_DIR
-//                    [--times FILE] [--step N] [--speed X]
+//   orbslam3_offline <mono|mono_inertial|mono_gyro> VOCABULARY SETTINGS RECORDING
+//                    OUT_DIR [--times FILE] [--step N] [--speed X]
+//
+//   mono_gyro     MONOCULAR plus the IMU samples, for the fork's gyro-aided
+//                 motion model (settings need GyroAid.Enabled: 1, UpAxis, Tbc)
 //
 //   --times FILE  frame list, ns per line (default RECORDING/times_trimmed.txt)
 //   --step N      use every Nth frame (5 ~ the robot's ~6 fps live rate); all
@@ -54,7 +57,7 @@ struct ImuData {
 };
 
 void Usage() {
-  std::cerr << "usage: orbslam3_offline <mono|mono_inertial> VOCABULARY SETTINGS RECORDING"
+  std::cerr << "usage: orbslam3_offline <mono|mono_inertial|mono_gyro> VOCABULARY SETTINGS RECORDING"
                " OUT_DIR [--times FILE] [--step N] [--speed X]"
             << std::endl;
 }
@@ -133,11 +136,13 @@ int main(int argc, char **argv) {
       return 2;
     }
   }
-  if (mode != "mono" && mode != "mono_inertial") {
+  if (mode != "mono" && mode != "mono_inertial" && mode != "mono_gyro") {
     Usage();
     return 2;
   }
   const bool inertial = mode == "mono_inertial";
+  const bool gyro_aided = mode == "mono_gyro";
+  const bool use_imu = inertial || gyro_aided;
 
   std::vector<long long> all_times = LoadTimes(times_path);
   std::vector<long long> times;
@@ -148,7 +153,7 @@ int main(int argc, char **argv) {
   }
 
   ImuData imu;
-  if (inertial && !LoadImu(recording + "/mav0/imu0/data.csv", &imu)) {
+  if (use_imu && !LoadImu(recording + "/mav0/imu0/data.csv", &imu)) {
     std::cerr << "no IMU samples in " << recording << "/mav0/imu0/data.csv" << std::endl;
     return 1;
   }
@@ -162,6 +167,11 @@ int main(int argc, char **argv) {
                                   : ORB_SLAM3::System::MONOCULAR,
                          false);
   ORB_SLAM3::Atlas *atlas = slam.GetAtlas();
+  if (gyro_aided && !slam.GetTracker()->GetGyroAidEnabled()) {
+    std::cerr << "mono_gyro: gyro aid is off, check GyroAid.* and Tbc in " << settings
+              << std::endl;
+    return 1;
+  }
 
   std::ofstream frames(out_dir + "/frames.csv");
   frames << "t_ns,state,map_id,imu_init,imu_ba2,tracked_points,track_ms,x,y,z\n";
@@ -170,7 +180,7 @@ int main(int argc, char **argv) {
   // Start from the last IMU sample at or before the first frame, as
   // ORB-SLAM3's mono_inertial_euroc does.
   size_t imu_i = 0;
-  if (inertial) {
+  if (use_imu) {
     while (imu_i < imu.t_ns.size() && imu.t_ns[imu_i] <= times[0]) ++imu_i;
     if (imu_i > 0) --imu_i;
   }
@@ -191,7 +201,7 @@ int main(int argc, char **argv) {
     const double t_s = times[i] * 1e-9;
 
     std::vector<ORB_SLAM3::IMU::Point> measurements;
-    if (inertial) {
+    if (use_imu) {
       while (imu_i < imu.t_ns.size() && imu.t_ns[imu_i] <= times[i]) {
         measurements.emplace_back(imu.acc[imu_i], imu.gyr[imu_i], imu.t_ns[imu_i] * 1e-9);
         ++imu_i;
@@ -228,6 +238,9 @@ int main(int argc, char **argv) {
     } else {
       frames << ",,,\n";
     }
+    // Flush every frame: ORB-SLAM3 can crash (e.g. after a map merge) and the
+    // buffered tail would be lost. At ~30 lines/s this costs nothing.
+    frames.flush();
 
     if (speed > 0 && i + 1 < times.size()) {
       const double wait_s = (times[i + 1] - times[i]) * 1e-9 / speed - track_ms / 1000.0;
@@ -272,6 +285,11 @@ int main(int argc, char **argv) {
   if (inertial) {
     summary << "imu_init_s=" << imu_init_s << "\n";
     summary << "imu_ba2_s=" << imu_ba2_s << "\n";
+  }
+  if (gyro_aided) {
+    // Share of frames whose motion-model prediction took its rotation from the gyro.
+    summary << "pct_gyro_aided="
+            << 100.0 * slam.GetTracker()->GetGyroAidedFrames() / n << "\n";
   }
   summary << "track_ms_mean=" << track_ms_total / n << "\n";
 

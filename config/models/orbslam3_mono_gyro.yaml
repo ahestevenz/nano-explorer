@@ -1,0 +1,90 @@
+%YAML:1.0
+---
+# ORB-SLAM3 gyro-aided MONOCULAR settings — IMX219 CSI + BNO055 on the Waveshare
+# JetBot. Used live by `nano-explorer map slam --gyro-aid` and offline by
+# helpers/orbslam3_offline (mode mono_gyro) on `map record` datasets
+# (ADDING_IMU.md, stage 2C / 3).
+#
+# Plain monocular SLAM (no IMU initialization, no scale from the IMU), plus the
+# pyorbslam fork's gyro aid: between frames, the gyro's rotation about the
+# vertical replaces the rotation of the constant-velocity motion model, so a
+# turn starting or stopping doesn't break the prediction. Needs the fork's
+# gyro-aided-mono change; other builds ignore the GyroAid keys (plain mono).
+#
+# The camera-IMU time offset (Kalibr shift -18.4 ms): offline, it must already
+# be applied to the recordings (helpers/shift_imu_time.py); live, nano-explorer
+# applies GyroAid.TimeShiftMs below.
+#
+# Same legacy format (no File.version key) and the same camera block as
+# orbslam3_mono.yaml.
+Vocabulary: "assets/models/ORBvoc.txt"
+
+System.RecentlyLostSeconds: 8.0
+
+Camera.type: "PinHole"
+
+# Keep in sync with orbslam3_mono.yaml.
+Camera.fx: 530.067336
+Camera.fy: 707.509521
+Camera.cx: 305.709515
+Camera.cy: 274.720308
+
+Camera.k1: -0.364345
+Camera.k2: 0.212120
+Camera.p1: -0.000883
+Camera.p2: 0.000625
+
+Camera.width: 640
+Camera.height: 480
+Camera.fps: 30.0
+
+# The recordings are grayscale PNGs; ORB-SLAM3 only uses this for colour input.
+Camera.RGB: 0
+
+# 1: gyro-aided motion model (MONOCULAR only; the fork prints
+# "- Gyro-aided monocular: on" at startup).
+GyroAid.Enabled: 1
+# Up (minus gravity) in the BNO055 frame, unit vector: the accelerometer
+# averaged over the stationary stretches of seq01-seq12 + seq09b (0.5 s windows,
+# gyro < 3 deg/s; 2026-12-15). 10.1 deg from +X; every recording within 0.9 deg.
+# Yaw = gyro . UpAxis; pitch and roll rates are ignored (ground robot).
+GyroAid.UpAxis: [ 0.9845, -0.0978, -0.1456 ]
+# Camera-IMU time shift [ms], Kalibr calib01: t_imu = t_cam + shift. Read by
+# nano-explorer live (`map slam --gyro-aid`, lib/map/gyro_feed.py), which moves
+# each IMU stamp by -shift; ORB-SLAM3 ignores it. The offline runner ignores it
+# too: the recordings are already shifted (helpers/shift_imu_time.py).
+GyroAid.TimeShiftMs: -18.4
+
+# Camera-to-IMU (body) transform, p_imu = Tbc * p_cam; same as
+# orbslam3_mono_inertial.yaml (Kalibr calib01 rotation). The gyro aid only uses
+# the rotation, to turn the up axis into the camera frame.
+Tbc: !!opencv-matrix
+   rows: 4
+   cols: 4
+   dt: f
+   data: [ 0.00541992, -0.99149879, -0.13000301,  0.027,
+           0.99998401,  0.00558402, -0.0008978,  -0.0058,
+           0.0016161,  -0.12999607,  0.99151319,  0.015,
+           0.0,         0.0,         0.0,         1.0 ]
+
+# feat2000, as in the stage 2C mono reference (~/orbslam3_configs/feat2000): 2000
+# features, FAST 12/5. Differs from orbslam3_mono.yaml (the robot's live config,
+# 1000 / 20 / 7) on purpose: the init extractor uses 5x nFeatures, which cost
+# ~3 fps on the Nano; check the Nano's speed in stage 3.
+ORBextractor.nFeatures: 2000
+ORBextractor.scaleFactor: 1.2
+ORBextractor.nLevels: 8
+ORBextractor.iniThFAST: 12
+ORBextractor.minThFAST: 5
+
+# Viewer (unused offline)
+Viewer.KeyFrameSize: 0.05
+Viewer.KeyFrameLineWidth: 1
+Viewer.GraphLineWidth: 0.9
+Viewer.PointSize: 2
+Viewer.CameraSize: 0.08
+Viewer.CameraLineWidth: 3
+Viewer.ViewpointX: 0
+Viewer.ViewpointY: -0.7
+Viewer.ViewpointZ: -1.8
+Viewer.ViewpointF: 500

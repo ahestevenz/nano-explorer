@@ -125,6 +125,15 @@ def register(parser: argparse.ArgumentParser, settings: NanoSettings):
         help="Cap the camera's auto-exposure time to reduce motion blur, e.g. 10 "
         "(default: camera's own range). Needs good light: frames get darker and noisier",
     )
+    p_slam.add_argument(
+        "--gyro-aid",
+        action="store_true",
+        default=False,
+        dest="gyro_aid",
+        help="Feed the BNO055 gyro to ORB-SLAM3 so tracking survives turns better "
+        "(orbslam3 backend; settings orbslam3_mono_gyro.yaml; needs the pyorbslam fork's "
+        "gyro aid)",
+    )
     p_slam.set_defaults(func=_run_slam)
 
     # imu-check
