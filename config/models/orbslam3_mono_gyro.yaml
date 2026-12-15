@@ -55,9 +55,9 @@ GyroAid.UpAxis: [ 0.9845, -0.0978, -0.1456 ]
 # too: the recordings are already shifted (helpers/shift_imu_time.py).
 GyroAid.TimeShiftMs: -18.4
 
-# Camera-to-IMU (body) transform, p_imu = Tbc * p_cam; same as
-# orbslam3_mono_inertial.yaml (Kalibr calib01 rotation). The gyro aid only uses
-# the rotation, to turn the up axis into the camera frame.
+# Camera-to-IMU (body) transform, p_imu = Tbc * p_cam: Kalibr calib01 rotation,
+# translation measured by hand. The gyro aid only uses the rotation, to turn the
+# up axis into the camera frame.
 Tbc: !!opencv-matrix
    rows: 4
    cols: 4

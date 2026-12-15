@@ -348,7 +348,7 @@ ORB-SLAM3 stays monocular: no IMU initialization, and the scale still comes from
 ##### Camera calibration
 
 The bundled SLAM settings (`orbslam2_mono.yaml`, `orbslam3_mono.yaml`,
-`orbslam3_mono_gyro.yaml`, `orbslam3_mono_inertial.yaml`, seeded on first use into
+`orbslam3_mono_gyro.yaml`, seeded on first use into
 `~/.nano-explorer/config/models/`) ship with intrinsics calibrated for this robot's IMX219 CSI
 camera at 640x480. Monocular initialization is sensitive to these being close to correct — wrong
 values are a common reason it keeps rejecting its own initial map (`Wrong initialization,
@@ -383,7 +383,7 @@ docstring has the full usage.
 | `helpers/check_recording.py` | Checks recordings (layout, lost or late frames, IMU rate and gaps); `--write-times` writes a trimmed frame list |
 | `helpers/fix_gyro_scale.py` | Rescales the gyro in recordings made before `lib/imu.py` applied its scale correction |
 | `helpers/shift_imu_time.py` | Applies Kalibr's camera-IMU time offset to recordings (moves the IMU stamps) |
-| `helpers/orbslam3_offline/` | Docker image that runs ORB-SLAM3 on recordings: modes `mono`, `mono_inertial`, `mono_gyro`; `STEP=5` plays them back at about the robot's live rate |
+| `helpers/orbslam3_offline/` | Docker image that runs ORB-SLAM3 on recordings: modes `mono`, `mono_gyro` (and `mono_inertial`, given a settings file); `STEP=5` plays them back at about the robot's live rate |
 
 ```bash
 python3 helpers/check_recording.py ~/recordings/seq*

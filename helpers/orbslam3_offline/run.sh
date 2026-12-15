@@ -7,14 +7,15 @@
 #
 # Mounts: /recordings (datasets, IMU already time-shifted), /config
 # (config/models), /results (written: /results/<seq>/<mode>/).
-# Environment: MODES (default "mono mono_inertial"; also mono_gyro), STEP (every Nth frame,
+# Environment: MODES (default "mono mono_gyro"; mono_inertial needs an
+# orbslam3_mono_inertial.yaml in /config, no longer in the repo), STEP (every Nth frame,
 # default 1; 5 is about the robot's live rate), SPEED (1 real time, 0 as fast
 # as possible).
 set -euo pipefail
 
 VOCABULARY=/pyorbslam/src/ORB_SLAM3/Vocabulary/ORBvoc.txt
 RUNNER=/runner/build/orbslam3_offline
-MODES=${MODES:-"mono mono_inertial"}
+MODES=${MODES:-"mono mono_gyro"}
 STEP=${STEP:-1}
 SPEED=${SPEED:-1}
 

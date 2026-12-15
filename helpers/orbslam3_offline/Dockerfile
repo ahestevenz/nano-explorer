@@ -9,13 +9,13 @@
 # Build (from the repo root; ~10-20 min):
 #   docker build -t orbslam3-offline helpers/orbslam3_offline
 #
-# Run every seq* in ~/recordings, both modes, results in ~/orbslam3_results:
+# Run every seq* in ~/recordings, mono and mono_gyro, results in ~/orbslam3_results:
 #   docker run --rm \
 #     -v ~/recordings:/recordings:ro \
 #     -v "$PWD/config/models":/config:ro \
 #     -v ~/orbslam3_results:/results \
 #     orbslam3-offline [SEQ ...]
-# Options (docker run -e): MODES="mono mono_inertial" (also mono_gyro), STEP=1, SPEED=1.
+# Options (docker run -e): MODES="mono mono_gyro", STEP=1, SPEED=1.
 # See run.sh.
 FROM ubuntu:20.04
 
